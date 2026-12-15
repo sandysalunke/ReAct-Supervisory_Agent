@@ -96,7 +96,7 @@ describe('Chat', () => {
     expect(times[0].textContent?.trim()).toBe(label);
   }
 
-  it('shows the date and time of every message when a session loads, for all roles', async () => {
+  it('shows the time label of every message when a session loads, for all roles', async () => {
     const messages = [USER_MESSAGE, ASSISTANT_MESSAGE, SYSTEM_MESSAGE];
     await loadSession(messages);
 
@@ -222,5 +222,121 @@ describe('Chat', () => {
     expect(root.querySelector('time')).toBeNull();
     expect(root.querySelector('.empty')).not.toBeNull();
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+
+  describe('time labels by the age of the message', () => {
+    // Local times, so the labels are the same in whatever time zone the tests run in.
+    const NOW = new Date(2026, 4, 14, 12, 0, 0); // a Thursday
+
+    const LAST_WEEK: ChatMessage = {
+      role: 'user',
+      segments: [{ type: 'text', text: 'Summarise the report' }],
+      interrupted: false,
+      sent_at: new Date(2026, 4, 7, 9, 15).toISOString(),
+    };
+    const LAST_FRIDAY: ChatMessage = {
+      role: 'assistant',
+      segments: [{ type: 'text', text: 'Here is the **summary**.' }],
+      sent_at: new Date(2026, 4, 8, 9, 15).toISOString(),
+    };
+    const YESTERDAY: ChatMessage = {
+      role: 'system',
+      segments: [{ type: 'text', text: 'Should I continue?' }],
+      interrupted: true,
+      sent_at: new Date(2026, 4, 13, 21, 5).toISOString(),
+    };
+    const TODAY: ChatMessage = {
+      role: 'user',
+      segments: [{ type: 'text', text: 'Yes, go on' }],
+      interrupted: false,
+      sent_at: new Date(2026, 4, 14, 9, 15).toISOString(),
+    };
+    const TODAY_REPLY: ChatMessage = {
+      role: 'assistant',
+      segments: [{ type: 'text', text: 'Done.' }],
+      sent_at: new Date(2026, 4, 14, 13, 5).toISOString(),
+    };
+
+    function labels(): (string | undefined)[] {
+      return articles().map((article) =>
+        article.querySelector('time.sent-at')?.textContent?.trim(),
+      );
+    }
+
+    beforeEach(() => {
+      // Only the clock is faked; Angular and the HTTP testing backend keep their real timers.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('labels each message by its own age and keeps order, roles and content', async () => {
+      const messages = [LAST_WEEK, LAST_FRIDAY, YESTERDAY, TODAY];
+      await loadSession(messages);
+
+      const shown = articles();
+      expect(shown.length).toBe(4);
+      expect(labels()).toEqual([
+        '07:05:2026 09:15 AM',
+        'Friday 09:15 AM',
+        'Yesterday 09:05 PM',
+        '09:15 AM',
+      ]);
+      shown.forEach((article, index) => expectSentAt(article, messages[index]));
+
+      const roles = shown.map((article) => article.querySelector('.role')?.textContent?.trim());
+      expect(roles).toEqual(['You', 'Copilot', 'System', 'You']);
+      expect(shown[0].querySelector('.plain')?.textContent).toBe('Summarise the report');
+      expect(shown[1].querySelector('.markdown strong')?.textContent).toBe('summary');
+      expect(shown[2].querySelector('.markdown')?.textContent).toContain('Should I continue?');
+      expect(shown[2].classList.contains('interrupted')).toBe(true);
+      expect(shown[3].querySelector('.plain')?.textContent).toBe('Yes, go on');
+    });
+
+    it('labels each message the same way whatever order the messages come in', async () => {
+      const untimed: ChatMessage = {
+        role: 'assistant',
+        segments: [{ type: 'text', text: 'An older reply' }],
+      };
+      await loadSession([TODAY, untimed, LAST_WEEK, YESTERDAY, LAST_FRIDAY]);
+
+      expect(labels()).toEqual([
+        '09:15 AM',
+        undefined,
+        '07:05:2026 09:15 AM',
+        'Yesterday 09:05 PM',
+        'Friday 09:15 AM',
+      ]);
+      const contents = articles().map((article) =>
+        article.querySelector('.plain, .markdown')?.textContent?.trim(),
+      );
+      expect(contents).toEqual([
+        'Yes, go on',
+        'An older reply',
+        'Summarise the report',
+        'Should I continue?',
+        'Here is the summary.',
+      ]);
+    });
+
+    it('shows only the time for a message sent now, beside older labels', async () => {
+      await loadSession([LAST_FRIDAY, YESTERDAY]);
+      await submit('Yes, go on');
+
+      const response: ChatResponse = {
+        session_id: SESSION_ID,
+        thread_id: 'thread-1',
+        workflow_status: 'COMPLETED',
+        messages: [TODAY, TODAY_REPLY],
+        uploaded_file_name: '',
+      };
+      http.expectOne({ method: 'POST', url: '/api/chat' }).flush(response);
+      await settle();
+
+      expect(labels()).toEqual(['Friday 09:15 AM', 'Yesterday 09:05 PM', '09:15 AM', '01:05 PM']);
+    });
   });
 });
