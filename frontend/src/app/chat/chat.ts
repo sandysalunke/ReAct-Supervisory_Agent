@@ -74,7 +74,10 @@ export class Chat {
     return ROLE_LABELS[role] ?? role;
   }
 
-  /** Date and time to show for a message; empty when it has no recorded time. */
+  /**
+   * Label to show for when a message was sent: the time alone for today, with "Yesterday", the
+   * weekday or the full date for older messages. Empty when it has no recorded time.
+   */
   protected sentAt(message: ChatMessage): string {
     return formatSentAt(message.sent_at);
   }
