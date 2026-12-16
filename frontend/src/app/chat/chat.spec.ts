@@ -86,7 +86,7 @@ describe('Chat', () => {
     return Array.from(root.querySelectorAll<HTMLElement>('article.message'));
   }
 
-  /** Checks that the article shows exactly one time, and that it is the message's. */
+  /** Checks that the article shows exactly one time, and that it is the message's label. */
   function expectSentAt(article: HTMLElement, message: ChatMessage): void {
     const times = article.querySelectorAll('time.sent-at');
     expect(times.length).toBe(1);
@@ -96,7 +96,7 @@ describe('Chat', () => {
     expect(times[0].textContent?.trim()).toBe(label);
   }
 
-  it('shows the date and time of every message when a session loads, for all roles', async () => {
+  it('shows when every message was sent when a session loads, for all roles', async () => {
     const messages = [USER_MESSAGE, ASSISTANT_MESSAGE, SYSTEM_MESSAGE];
     await loadSession(messages);
 
@@ -222,5 +222,80 @@ describe('Chat', () => {
     expect(root.querySelector('time')).toBeNull();
     expect(root.querySelector('.empty')).not.toBeNull();
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+
+  describe('with the clock at Wednesday 20 May 2026, 3 PM', () => {
+    /** A message sent at 10:10 AM local time, so the labels do not depend on the time zone. */
+    function messageSentOn(day: Date, role: string, text: string): ChatMessage {
+      const sentAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 10, 10);
+      return { role, segments: [{ type: 'text', text }], sent_at: sentAt.toISOString() };
+    }
+
+    function labels(): (string | undefined)[] {
+      return articles().map((article) =>
+        article.querySelector('time.sent-at')?.textContent?.trim(),
+      );
+    }
+
+    beforeEach(() => {
+      // Only the clock: Angular still needs the real timers to become stable.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2026, 4, 20, 15, 0));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('labels every message by its own age, in the order they were sent', async () => {
+      const messages = [
+        messageSentOn(new Date(2026, 3, 30), 'user', 'Last month'),
+        messageSentOn(new Date(2026, 4, 13), 'assistant', 'A week ago'),
+        messageSentOn(new Date(2026, 4, 16), 'user', 'Four days ago'),
+        messageSentOn(new Date(2026, 4, 19), 'assistant', 'The day before'),
+        messageSentOn(new Date(2026, 4, 20), 'user', 'This morning'),
+      ];
+      await loadSession(messages);
+
+      expect(labels()).toEqual([
+        'Thursday, 30 April 10:10 AM',
+        'Wednesday, 13 May 10:10 AM',
+        'Saturday, 10:10 AM',
+        'Yesterday, 10:10 AM',
+        '10:10 AM',
+      ]);
+
+      // Only the label changed: the order, roles, content and machine-readable time did not.
+      const shown = articles();
+      expect(shown.length).toBe(5);
+      shown.forEach((article, index) => expectSentAt(article, messages[index]));
+      expect(shown.map((article) => article.querySelector('.role')?.textContent?.trim())).toEqual(
+        ['You', 'Copilot', 'You', 'Copilot', 'You'],
+      );
+      expect(
+        shown.map((article) => article.querySelector('.plain, .markdown')?.textContent?.trim()),
+      ).toEqual(['Last month', 'A week ago', 'Four days ago', 'The day before', 'This morning']);
+    });
+
+    it('labels a new message and its reply as today next to older ones', async () => {
+      const earlier = messageSentOn(new Date(2026, 4, 19), 'assistant', 'The day before');
+      await loadSession([earlier]);
+      await submit('And now?');
+
+      const question = messageSentOn(new Date(2026, 4, 20), 'user', 'And now?');
+      const answer = messageSentOn(new Date(2026, 4, 20), 'assistant', 'Now it is today');
+      const response: ChatResponse = {
+        session_id: SESSION_ID,
+        thread_id: 'thread-1',
+        workflow_status: 'COMPLETED',
+        messages: [question, answer],
+        uploaded_file_name: '',
+      };
+      http.expectOne({ method: 'POST', url: '/api/chat' }).flush(response);
+      await settle();
+
+      expect(labels()).toEqual(['Yesterday, 10:10 AM', '10:10 AM', '10:10 AM']);
+      expect(articles()[2].querySelector('.markdown')?.textContent).toContain('Now it is today');
+    });
   });
 });
