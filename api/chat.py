@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from api.chat_store import ChatStore, default_db_path
 from api.files import image_url
 from utils.image_display import split_local_image_paths
 
@@ -34,8 +36,53 @@ class ChatSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-# In-memory, like the workflow checkpointer: sessions are lost on restart.
+# A cache in front of _store. The messages and their sent_at times are persisted
+# and survive a restart; the uploaded file and the lock live only here (and the
+# workflow checkpointer is in memory too).
 _sessions: dict[str, ChatSession] = {}
+_store = ChatStore(default_db_path())
+# Makes "is the session still there? then save" one step with respect to a
+# delete, so a turn that finishes after a DELETE cannot bring the session back.
+_store_lock = threading.Lock()
+
+
+def _save_if_current(
+    session_id: str,
+    session: ChatSession,
+    chat_history: list[BaseMessage],
+    sent_at: list[str | None],
+) -> None:
+    """Persist the session's messages, unless it was deleted in the meantime."""
+    with _store_lock:
+        if _sessions.get(session_id) is session:
+            _store.save(session_id, chat_history, sent_at)
+
+
+def _delete_stored(session_id: str) -> bool:
+    with _store_lock:
+        return _store.delete(session_id)
+
+
+async def _restore_session(session_id: str) -> ChatSession | None:
+    """The session from memory or, after a restart, from the store; else None."""
+    session = _sessions.get(session_id)
+    if session is not None:
+        return session
+    try:
+        stored = await asyncio.to_thread(_store.load, session_id)
+    except Exception as error:
+        logger.exception("Could not read chat history for session %s", session_id)
+        raise HTTPException(
+            status_code=500, detail="The chat history could not be read."
+        ) from error
+    if stored is None:
+        return None
+    chat_history, sent_at = stored
+    # setdefault: a concurrent request may have restored it while we were reading.
+    return _sessions.setdefault(
+        session_id, ChatSession(chat_history=chat_history, sent_at=sent_at)
+    )
+
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
@@ -155,10 +202,10 @@ async def send_message(
 
     # Taken before waiting on the session lock: when the server got the message.
     received_at = _utc_now()
-    if session_id is None or session_id not in _sessions:
+    session = None if session_id is None else await _restore_session(session_id)
+    if session is None:
         session_id = str(uuid.uuid4())
-        _sessions[session_id] = ChatSession()
-    session = _sessions[session_id]
+        session = _sessions[session_id] = ChatSession()
 
     # One workflow at a time per session, so history stays in order.
     async with session.lock:
@@ -185,8 +232,22 @@ async def send_message(
         # Keep sent_at in step with chat_history: older messages have no time.
         known_sent_at = session.sent_at[: len(session.chat_history)]
         padding = [None] * (len(session.chat_history) - len(known_sent_at))
-        session.sent_at = known_sent_at + padding + new_sent_at
-        session.chat_history = session.chat_history + new_messages
+        sent_at = known_sent_at + padding + new_sent_at
+        chat_history = session.chat_history + new_messages
+
+        # Stored before the session is updated, so memory never holds a turn
+        # that the store lacks.
+        try:
+            await asyncio.to_thread(
+                _save_if_current, session_id, session, chat_history, sent_at
+            )
+        except Exception as error:
+            logger.exception("Could not store chat history for session %s", session_id)
+            raise HTTPException(
+                status_code=500, detail="The chat history could not be stored."
+            ) from error
+        session.sent_at = sent_at
+        session.chat_history = chat_history
 
     return {
         "session_id": session_id,
@@ -202,7 +263,7 @@ async def send_message(
 
 @router.get("/chat/{session_id}")
 async def get_session(session_id: str):
-    session = _sessions.get(session_id)
+    session = await _restore_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Chat session not found.")
     return _session_payload(session_id, session)
@@ -210,5 +271,15 @@ async def get_session(session_id: str):
 
 @router.delete("/chat/{session_id}", status_code=204)
 async def delete_session(session_id: str):
-    _sessions.pop(session_id, None)
+    # Removed from memory first: a turn still running for it then skips its save.
+    in_memory = _sessions.pop(session_id, None) is not None
+    try:
+        stored = await asyncio.to_thread(_delete_stored, session_id)
+    except Exception as error:
+        logger.exception("Could not delete chat history for session %s", session_id)
+        raise HTTPException(
+            status_code=500, detail="The chat history could not be deleted."
+        ) from error
+    if not (in_memory or stored):
+        raise HTTPException(status_code=404, detail="Chat session not found.")
     return Response(status_code=204)
