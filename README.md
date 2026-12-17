@@ -58,7 +58,10 @@ Single-process mode: run `npm run build` in `frontend/` once, then `python main.
 | `GET /api/evaluation/reports`, `GET /api/evaluation/reports/{name}`, `POST /api/evaluation/reports` | List, view, or upload-and-view planner evaluation reports. |
 | `POST /api/mcp/add-numbers` | Runs the sample MCP client. |
 
-- Chat sessions (history and the last uploaded file) are kept in server memory, like the workflow checkpointer, and are lost when the backend restarts. The browser keeps its session ID per tab.
+- Chat messages (and when each was sent) are stored in a local SQLite file, `data/chat_history.db` by default; set `CHAT_DB_PATH` to use another file. `GET /api/chat/{session_id}` serves the stored history, so it is still there after a browser reload or a backend restart. The browser keeps its session ID per tab.
+- Only the messages are persisted. The last uploaded file of a session and the workflow checkpointer stay in server memory and are lost when the backend restarts: upload the file again, and a workflow that was waiting for an answer (a human-in-the-loop interrupt) cannot be resumed after a restart.
+- `GET` and `DELETE /api/chat/{session_id}` return 404 "Chat session not found." for an unknown session. `DELETE` also removes the session's stored messages.
+- The chat database is an unencrypted file with no retention limit, and the chat API has no authentication: anyone who knows a session ID can read or delete that history. The backend runs as a single process (`main.py`); the in-memory session cache is not shared between processes.
 - Interactive API docs are available at http://127.0.0.1:8001/docs.
 
 ### Async workflow
