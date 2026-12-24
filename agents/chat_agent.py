@@ -37,6 +37,8 @@ async def chat_agent(state: AgentState):
         Generate the next response considering all previous results and chat history.
     """
 
+    print(prompt)
+
     with tracer.start_as_current_span("agent.chat", attributes={"llm_used": True}):
         response = await llm.ainvoke(prompt)
 

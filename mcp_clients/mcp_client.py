@@ -1,3 +1,4 @@
+import os
 from fastmcp import Client
 from langchain.tools import tool
 
@@ -5,7 +6,7 @@ from langchain.tools import tool
 async def add_numbers():
     """Tool to add two numbers using the Math Server."""
     
-    client = Client("http://localhost:8000/mcp")
+    client = Client(os.getenv("MATH_MCP_URL", "http://localhost:8000/mcp"))
 
     async with client:
         result = await client.call_tool(

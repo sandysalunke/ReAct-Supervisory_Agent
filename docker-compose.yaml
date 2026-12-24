@@ -1,0 +1,26 @@
+services:
+  api:
+    build: .
+    image: agent-api
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env
+    volumes:
+      - agent-data:/app/data
+    environment:
+      - MATH_MCP_URL=http://math:8000/mcp
+    depends_on:
+      - math
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9999/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+  math:
+    image: agent-api
+    command: python mcp_servers/math_server.py
+volumes:
+  agent-data:
+    external: true
