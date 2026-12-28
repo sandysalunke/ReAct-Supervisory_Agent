@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from langchain_core.messages import (
 
 from api.chat_store import ChatStore, default_db_path
 from api.files import image_url
+from api.pg_chat_store import PostgresChatStore
 from utils.image_display import split_local_image_paths
 
 logger = logging.getLogger(__name__)
@@ -40,7 +42,13 @@ class ChatSession:
 # and survive a restart; the uploaded file and the lock live only here (and the
 # workflow checkpointer is in memory too).
 _sessions: dict[str, ChatSession] = {}
-_store = ChatStore(default_db_path())
+# PostgreSQL when DATABASE_URL is set, otherwise a local SQLite file.
+_database_url = os.getenv("DATABASE_URL")
+_store = (
+    PostgresChatStore(_database_url)
+    if _database_url
+    else ChatStore(default_db_path())
+)
 # Makes "is the session still there? then save" one step with respect to a
 # delete, so a turn that finishes after a DELETE cannot bring the session back.
 _store_lock = threading.Lock()

@@ -20,6 +20,7 @@ imageio-ffmpeg==0.6.0
 matplotlib==3.10.9
 python-dotenv==1.2.2
 openai==2.38.0
+psycopg[binary]==3.3.11
 azure-core==1.41.0
 azure-cosmos==4.17.1
 azure-search-documents==12.0.0

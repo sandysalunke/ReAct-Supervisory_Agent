@@ -27,3 +27,8 @@ jobs:
           az acr login --name ${{ vars.ACR_NAME }}
           docker build -t $IMAGE .
           docker push $IMAGE
+      - name: Deploy
+        run: |
+          IMAGE=${{ vars.ACR_NAME }}.azurecr.io/agent-api:${{ github.sha }}
+          az containerapp update --name agent-api --resource-group rg-agent-learn --image $IMAGE
+          az containerapp update --name math --resource-group rg-agent-learn --image $IMAGE
